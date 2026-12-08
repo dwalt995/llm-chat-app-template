@@ -1,17 +1,15 @@
-/**
- * Type definitions for the LLM chat application.
- */
-
-export interface Env {
-	/**
-	 * Binding for the Workers AI API.
-	 */
+*/
 	AI: Ai;
 
 	/**
 	 * Binding for static assets.
 	 */
 	ASSETS: { fetch: (request: Request) => Promise<Response> };
+
+	/**
+	 * GitHub access token stored as a Cloudflare secret.
+	 */
+	GITHUB_TOKEN: string;
 }
 
 /**
