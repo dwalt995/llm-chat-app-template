@@ -1,183 +1,206 @@
 <!doctype html>
 <html lang="en">
-	<head>
-		<meta charset="UTF-8" />
-		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-		<title>LLM Chat App</title>
-		<style>
-			:root {
-				--primary-color: #f6821f;
-				--primary-hover: #e67e22;
-				--light-bg: #f9fafb;
-				--border-color: #e5e7eb;
-				--text-color: #1f2937;
-				--text-light: #6b7280;
-				--user-msg-bg: #fff2e6;
-				--assistant-msg-bg: #f3f4f6;
-			}
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Walter & Co | AI Workspace</title>
+  <style>
+    :root {
+      --primary: #f6821f;
+      --primary-hover: #df7012;
+      --ink: #202938;
+      --muted: #687386;
+      --line: #e5e9ef;
+      --surface: #ffffff;
+      --page: #f5f7fa;
+      --soft-orange: #fff3e8;
+      --soft-blue: #eef4fb;
+      --success: #16845b;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      background: var(--page);
+      color: var(--ink);
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      line-height: 1.5;
+    }
+    .app-shell { max-width: 1120px; margin: 0 auto; padding: 28px 22px 36px; }
+    .app-header {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 18px; margin-bottom: 25px;
+    }
+    .brand h1 { font-size: 1.35rem; letter-spacing: -0.03em; }
+    .brand p { color: var(--muted); font-size: .9rem; margin-top: 3px; }
+    .status {
+      display: inline-flex; align-items: center; gap: 8px;
+      color: var(--muted); font-size: .82rem;
+      background: var(--surface); border: 1px solid var(--line);
+      border-radius: 999px; padding: 7px 11px;
+    }
+    .status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--success); }
+    .tabs {
+      display: flex; gap: 6px; padding: 5px; width: fit-content;
+      background: #e9edf2; border-radius: 11px; margin-bottom: 18px;
+    }
+    .tab {
+      border: 0; border-radius: 8px; padding: 10px 17px;
+      color: var(--muted); background: transparent; cursor: pointer;
+      font: inherit; font-weight: 600; transition: .15s ease;
+    }
+    .tab[aria-selected="true"] { color: var(--ink); background: white; box-shadow: 0 1px 3px #18223014; }
+    .panel {
+      background: var(--surface); border: 1px solid var(--line);
+      border-radius: 14px; overflow: hidden; box-shadow: 0 3px 14px #18223008;
+    }
+    .panel-heading { padding: 20px 22px; border-bottom: 1px solid var(--line); }
+    .panel-heading h2 { font-size: 1.08rem; }
+    .panel-heading p { color: var(--muted); font-size: .9rem; margin-top: 4px; }
+    .chat-panel { display: flex; flex-direction: column; min-height: 590px; }
+    .chat-messages {
+      flex: 1; min-height: 390px; max-height: 58vh; overflow-y: auto;
+      padding: 22px; background: #fbfcfd;
+    }
+    .message {
+      width: fit-content; max-width: min(78%, 700px);
+      padding: 11px 14px; border-radius: 12px; margin-bottom: 13px;
+      overflow-wrap: anywhere; white-space: pre-wrap;
+    }
+    .message p { margin: 0; }
+    .user-message { margin-left: auto; background: var(--soft-orange); }
+    .assistant-message { margin-right: auto; background: #edf0f4; }
+    .message-input {
+      display: flex; gap: 10px; padding: 15px;
+      border-top: 1px solid var(--line); background: white;
+    }
+    textarea {
+      width: 100%; min-height: 46px; max-height: 180px; resize: vertical;
+      border: 1px solid var(--line); border-radius: 9px;
+      padding: 11px 12px; font: inherit; color: var(--ink);
+      outline: none;
+    }
+    textarea:focus { border-color: #f5a45f; box-shadow: 0 0 0 3px #f6821f1c; }
+    button:focus-visible { outline: 3px solid #f6821f55; outline-offset: 2px; }
+    .primary-button {
+      flex: 0 0 auto; border: 0; border-radius: 9px;
+      padding: 0 19px; background: var(--primary); color: white;
+      font: inherit; font-weight: 650; cursor: pointer;
+    }
+    .primary-button:hover { background: var(--primary-hover); }
+    .primary-button:disabled { opacity: .55; cursor: not-allowed; }
+    .typing-indicator { display: none; padding: 0 22px 13px; color: var(--muted); font-size: .88rem; }
+    .typing-indicator.visible { display: block; }
+    .editor-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, .82fr); }
+    .editor-main { padding: 22px; border-right: 1px solid var(--line); }
+    .editor-side { padding: 22px; background: #fbfcfd; }
+    .eyebrow {
+      color: var(--primary); text-transform: uppercase; letter-spacing: .09em;
+      font-size: .72rem; font-weight: 750; margin-bottom: 8px;
+    }
+    .editor-main h3, .editor-side h3 { font-size: 1rem; margin-bottom: 7px; }
+    .editor-main .intro { color: var(--muted); font-size: .91rem; margin-bottom: 18px; }
+    .editor-prompt { min-height: 130px; margin-bottom: 11px; }
+    .editor-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .editor-note { color: var(--muted); font-size: .8rem; }
+    .preview-placeholder {
+      min-height: 230px; border: 1px dashed #cbd3de; border-radius: 10px;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      text-align: center; padding: 20px; color: var(--muted); background: white;
+    }
+    .preview-icon { font-size: 2rem; margin-bottom: 10px; }
+    .preview-placeholder strong { color: var(--ink); margin-bottom: 5px; }
+    .stage-list { margin-top: 18px; display: grid; gap: 11px; }
+    .stage { display: flex; gap: 10px; align-items: flex-start; font-size: .86rem; color: var(--muted); }
+    .stage-number {
+      display: grid; place-items: center; width: 23px; height: 23px; flex: 0 0 23px;
+      border-radius: 50%; background: var(--soft-blue); color: #365a85; font-size: .75rem; font-weight: 700;
+    }
+    .stage strong { display: block; color: var(--ink); font-size: .86rem; margin-bottom: 1px; }
+    .coming-soon {
+      display: inline-block; margin-top: 15px; padding: 5px 9px;
+      border-radius: 6px; background: #f0f2f5; color: #5c6675;
+      font-size: .76rem; font-weight: 650;
+    }
+    .hidden { display: none !important; }
+    footer { text-align: center; color: var(--muted); font-size: .8rem; padding-top: 18px; }
+    @media (max-width: 720px) {
+      .app-shell { padding: 18px 12px 26px; }
+      .app-header { align-items: flex-start; flex-direction: column; }
+      .editor-layout { grid-template-columns: 1fr; }
+      .editor-main { border-right: 0; border-bottom: 1px solid var(--line); }
+      .chat-messages { max-height: 55vh; }
+      .message { max-width: 90%; }
+      .message-input { align-items: stretch; }
+      .primary-button { padding: 0 14px; }
+    }
+  </style>
+</head>
+<body>
+  <main class="app-shell">
+    <header class="app-header">
+      <div class="brand">
+        <h1>Walter &amp; Co Workspace</h1>
+        <p>Your private AI workspace</p>
+      </div>
+      <div class="status"><span class="status-dot" aria-hidden="true"></span> Workspace online</div>
+    </header>
 
-			* {
-				box-sizing: border-box;
-				margin: 0;
-				padding: 0;
-			}
+    <nav class="tabs" aria-label="Workspace sections">
+      <button class="tab" id="chat-tab" type="button" role="tab" aria-controls="chat-view" aria-selected="true">AI Chat</button>
+      <button class="tab" id="editor-tab" type="button" role="tab" aria-controls="editor-view" aria-selected="false">Website Editor</button>
+    </nav>
 
-			body {
-				font-family:
-					-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu,
-					Cantarell, sans-serif;
-				line-height: 1.6;
-				color: var(--text-color);
-				max-width: 800px;
-				margin: 0 auto;
-				padding: 1rem;
-			}
+    <section id="chat-view" class="panel chat-panel" role="tabpanel" aria-labelledby="chat-tab">
+      <div class="panel-heading">
+        <h2>AI Chat</h2>
+        <p>Ask questions and discuss your Walter &amp; Co website.</p>
+      </div>
+      <div id="chat-messages" class="chat-messages" aria-live="polite">
+        <div class="message assistant-message"><p>Hello! I'm your AI assistant. How can I help you today?</p></div>
+      </div>
+      <div class="typing-indicator" id="typing-indicator">AI is thinking...</div>
+      <div class="message-input">
+        <textarea id="user-input" placeholder="Type your message here..." rows="1" aria-label="Chat message"></textarea>
+        <button id="send-button" class="primary-button" type="button">Send</button>
+      </div>
+    </section>
 
-			header {
-				text-align: center;
-				margin-bottom: 2rem;
-				padding: 1rem 0;
-				border-bottom: 1px solid var(--border-color);
-			}
+    <section id="editor-view" class="panel hidden" role="tabpanel" aria-labelledby="editor-tab">
+      <div class="panel-heading">
+        <h2>Website Editor</h2>
+        <p>Describe a change to your Walter &amp; Co website. You'll be able to review it before anything is published.</p>
+      </div>
+      <div class="editor-layout">
+        <div class="editor-main">
+          <div class="eyebrow">Editing workspace</div>
+          <h3>What would you like to change?</h3>
+          <p class="intro">For example: “Make the homepage introduction clearer” or “Change the services page layout.”</p>
+          <textarea id="editor-prompt" class="editor-prompt" placeholder="Describe the website change you want..." aria-label="Describe a website change"></textarea>
+          <div class="editor-actions">
+            <button id="editor-submit" class="primary-button" type="button" disabled>Propose changes</button>
+            <span class="editor-note">Editing connection is being added next.</span>
+          </div>
+          <span class="coming-soon">Editor functionality not connected yet</span>
+        </div>
+        <aside class="editor-side">
+          <div class="eyebrow">Website preview</div>
+          <h3>Preview your changes</h3>
+          <div class="preview-placeholder">
+            <div class="preview-icon" aria-hidden="true">⌘</div>
+            <strong>Your preview will appear here</strong>
+            <span>Once the editing workflow is connected, proposed changes will be shown here without affecting the live website.</span>
+          </div>
+          <div class="stage-list">
+            <div class="stage"><span class="stage-number">1</span><div><strong>Describe</strong>Tell the editor what you want changed.</div></div>
+            <div class="stage"><span class="stage-number">2</span><div><strong>Review</strong>Inspect the proposed website preview.</div></div>
+            <div class="stage"><span class="stage-number">3</span><div><strong>Publish</strong>Publish when you're happy, or discard the changes.</div></div>
+          </div>
+        </aside>
+      </div>
+    </section>
 
-			h1 {
-				font-size: 1.5rem;
-				color: var(--primary-color);
-			}
-
-			.chat-container {
-				display: flex;
-				flex-direction: column;
-				height: calc(100vh - 200px);
-				min-height: 400px;
-				border: 1px solid var(--border-color);
-				border-radius: 8px;
-				overflow: hidden;
-			}
-
-			.chat-messages {
-				flex: 1;
-				overflow-y: auto;
-				padding: 1rem;
-				background-color: var(--light-bg);
-			}
-
-			.message {
-				margin-bottom: 1rem;
-				padding: 0.75rem;
-				border-radius: 8px;
-				max-width: 80%;
-			}
-
-			.message p {
-				white-space: pre-line;
-				margin: 0;
-				overflow-wrap: anywhere;
-			}
-
-			.user-message {
-				background-color: var(--user-msg-bg);
-				align-self: flex-end;
-				margin-left: auto;
-			}
-
-			.assistant-message {
-				background-color: var(--assistant-msg-bg);
-				align-self: flex-start;
-			}
-
-			.message-input {
-				display: flex;
-				padding: 0.75rem;
-				border-top: 1px solid var(--border-color);
-				background-color: white;
-			}
-
-			#user-input {
-				flex: 1;
-				padding: 0.75rem;
-				border: 1px solid var(--border-color);
-				border-radius: 4px;
-				font-family: inherit;
-				resize: none;
-				min-height: 44px;
-			}
-
-			#send-button {
-				margin-left: 0.5rem;
-				padding: 0 1rem;
-				background-color: var(--primary-color);
-				color: white;
-				border: none;
-				border-radius: 4px;
-				cursor: pointer;
-				transition: background-color 0.2s;
-			}
-
-			#send-button:hover {
-				background-color: var(--primary-hover);
-			}
-
-			#send-button:disabled {
-				background-color: var(--text-light);
-				cursor: not-allowed;
-			}
-
-			.typing-indicator {
-				display: none;
-				font-style: italic;
-				color: var(--text-light);
-				padding: 1rem;
-			}
-
-			.typing-indicator.visible {
-				display: block;
-			}
-
-			footer {
-				margin-top: 1rem;
-				text-align: center;
-				font-size: 0.85rem;
-				color: var(--text-light);
-			}
-		</style>
-	</head>
-	<body>
-		<header>
-			<h1>Cloudflare AI Chat</h1>
-			<p>Powered by Cloudflare Workers AI</p>
-		</header>
-
-		<div class="chat-container">
-			<div id="chat-messages" class="chat-messages">
-				<div class="message assistant-message">
-					<p>
-						Hello! I'm an LLM chat app powered by Cloudflare Workers AI. How can
-						I help you today?
-					</p>
-				</div>
-			</div>
-
-			<div class="typing-indicator" id="typing-indicator">
-				AI is thinking...
-			</div>
-
-			<div class="message-input">
-				<textarea
-					id="user-input"
-					placeholder="Type your message here..."
-					rows="1"
-					autofocus
-				></textarea>
-				<button id="send-button">Send</button>
-			</div>
-		</div>
-
-		<footer>
-			<p>Cloudflare Workers AI Chat Template &copy; 2025</p>
-		</footer>
-
-		<!-- Chat app script -->
-		<script src="chat.js"></script>
-	</body>
+    <footer>Private Walter &amp; Co workspace</footer>
+  </main>
+  <script src="chat.js"></script>
+</body>
 </html>
