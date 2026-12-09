@@ -33,6 +33,7 @@ let editorSession = null;
 
 // Create a status area for editor feedback.
 let editorStatus = null;
+let editorPreview = null;
 
 if (editorPrompt && editorSubmit) {
   editorStatus = document.createElement("div");
@@ -43,6 +44,16 @@ if (editorPrompt && editorSubmit) {
   editorStatus.style.whiteSpace = "pre-wrap";
 
   editorSubmit.insertAdjacentElement("afterend", editorStatus);
+
+  // Preview panel is created here so the existing HTML does not need changing.
+  editorPreview = document.createElement("div");
+  editorPreview.id = "editor-preview";
+  editorPreview.style.marginTop = "16px";
+  editorPreview.style.padding = "14px";
+  editorPreview.style.border = "1px solid #d1d5db";
+  editorPreview.style.borderRadius = "8px";
+  editorPreview.style.display = "none";
+  editorStatus.insertAdjacentElement("afterend", editorPreview);
 
   editorSubmit.disabled = true;
   editorSubmit.textContent = "Apply AI changes";
@@ -135,6 +146,54 @@ async function requestEditorChanges(prompt) {
   return result;
 }
 
+// Convert the Git branch name to the Cloudflare Pages preview alias.
+function getEditorPreviewUrl(branch) {
+  const branchAlias = branch
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "");
+
+  return `https://${branchAlias}.dthrobbing-bar-905.pages.dev`;
+}
+
+function showEditorPreview(branch, diagnostics) {
+  if (!editorPreview) return;
+
+  const previewUrl = getEditorPreviewUrl(branch);
+  const heading = document.createElement("strong");
+  heading.textContent = "Website preview";
+
+  const message = document.createElement("p");
+  message.style.margin = "8px 0";
+  message.textContent =
+    "Cloudflare Pages builds this preview from your working branch. The first deployment may take a few minutes. If it is not ready yet, wait briefly and refresh the preview.";
+
+  const link = document.createElement("a");
+  link.href = `${previewUrl}/?preview=${Date.now()}`;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.textContent = "Open website preview";
+  link.style.fontWeight = "600";
+
+  editorPreview.replaceChildren(heading, message, link);
+
+  if (diagnostics) {
+    const timing = document.createElement("p");
+    timing.style.margin = "10px 0 0";
+    timing.style.fontSize = "0.9em";
+    const seconds = (value) => `${(value / 1000).toFixed(1)}s`;
+    timing.textContent =
+      `Performance: GitHub read ${seconds(diagnostics.githubReadMs || 0)} · ` +
+      `AI ${seconds(diagnostics.aiMs || 0)} · ` +
+      `GitHub save ${seconds(diagnostics.githubCommitMs || 0)} · ` +
+      `Total ${seconds(diagnostics.totalMs || 0)}`;
+    editorPreview.appendChild(timing);
+  }
+
+  editorPreview.style.display = "block";
+}
+
 // Main editor action: create a branch if needed, then apply changes.
 async function applyEditorChanges() {
   const prompt = editorPrompt.value.trim();
@@ -183,6 +242,7 @@ async function applyEditorChanges() {
       editorSession.branch +
       "\n\nYour live website has NOT been changed.";
 
+    showEditorPreview(editorSession.branch, result.diagnostics);
     editorSubmit.textContent = "Apply another change";
 
   } catch (error) {
