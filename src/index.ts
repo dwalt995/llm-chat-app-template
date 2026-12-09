@@ -1,10 +1,9 @@
+
 /**
  * LLM Chat Application Template
  *
  * Chat application using Cloudflare Workers AI,
  * with restricted read-only access to the Walter & Co website repository.
- *
- * @license MIT
  */
 
 import { Env, ChatMessage } from "./types";
@@ -17,9 +16,6 @@ const SYSTEM_PROMPT =
 const GITHUB_OWNER = "dwalt995";
 const GITHUB_REPO = "walter-and-co-website";
 
-/**
- * Main request handler
- */
 export default {
 	async fetch(
 		request: Request,
@@ -32,27 +28,66 @@ export default {
 		if (url.pathname === "/" || !url.pathname.startsWith("/api/")) {
 			return env.ASSETS.fetch(request);
 		}
-return Response.json({
-            status: "GITHUB_AUTH_FAILED",
-            githubStatus: response.status,
-            message: response.status === 401
-                ? "GitHub rejected the token."
-                : response.status === 403
-                    ? "GitHub denied access. Check token permissions."
-                    : response.status === 404
-                        ? "Repository not found or token cannot access it."
-                        : "GitHub returned an unexpected response."
-        });
 
-    } catch (error) {
-        console.error("GitHub diagnostic failed:", error);
+		// Temporary GitHub connection diagnostic
+		if (url.pathname === "/api/github/status") {
+			if (request.method !== "GET") {
+				return new Response("Method not allowed", { status: 405 });
+			}
 
-        return Response.json({
-            status: "CONNECTION_ERROR",
-            message: "The Worker could not connect to GitHub."
-        }, { status: 502 });
-    }
-}
+			if (!env.GITHUB_TOKEN) {
+				return jsonResponse({
+					status: "TOKEN_MISSING",
+					message: "The Worker cannot see GITHUB_TOKEN.",
+				});
+			}
+
+			try {
+				const response = await fetch(
+					`https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}`,
+					{
+						headers: {
+							Authorization: `Bearer ${env.GITHUB_TOKEN}`,
+							Accept: "application/vnd.github+json",
+							"X-GitHub-Api-Version": "2022-11-28",
+							"User-Agent": "Walter-Co-Website-Agent",
+						},
+					},
+				);
+
+				if (response.ok) {
+					return jsonResponse({
+						status: "GITHUB_CONNECTED",
+						repository: `${GITHUB_OWNER}/${GITHUB_REPO}`,
+						message: "GitHub authentication and repository access are working.",
+					});
+				}
+
+				return jsonResponse({
+					status: "GITHUB_AUTH_FAILED",
+					githubStatus: response.status,
+					message:
+						response.status === 401
+							? "GitHub rejected the token."
+							: response.status === 403
+								? "GitHub denied access. Check token permissions."
+								: response.status === 404
+									? "Repository not found or token cannot access it."
+									: "GitHub returned an unexpected response.",
+				});
+			} catch (error) {
+				console.error("GitHub diagnostic failed:", error);
+
+				return jsonResponse(
+					{
+						status: "CONNECTION_ERROR",
+						message: "The Worker could not connect to GitHub.",
+					},
+					502,
+				);
+			}
+		}
+
 		// GitHub read-only API
 		if (url.pathname === "/api/github/files") {
 			if (request.method !== "GET") {
@@ -77,15 +112,6 @@ return Response.json({
 
 /**
  * Retrieve files from the fixed Walter & Co GitHub repository.
- *
- * GET /api/github/files
- * Lists files in the repository root.
- *
- * GET /api/github/files?path=css
- * Lists files in a directory.
- *
- * GET /api/github/files?path=index.html
- * Retrieves the contents of a file.
  */
 async function handleGitHubRequest(
 	request: Request,
@@ -102,7 +128,6 @@ async function handleGitHubRequest(
 		const url = new URL(request.url);
 		const path = url.searchParams.get("path") || "";
 
-		// Reject unsafe or invalid paths
 		if (
 			path.startsWith("/") ||
 			path.includes("\\") ||
@@ -130,10 +155,7 @@ async function handleGitHubRequest(
 		});
 
 		if (!response.ok) {
-			console.error(
-				"GitHub API returned status:",
-				response.status,
-			);
+			console.error("GitHub API returned status:", response.status);
 
 			return jsonResponse(
 				{ error: "Unable to retrieve repository contents." },
@@ -143,7 +165,6 @@ async function handleGitHubRequest(
 
 		const data: any = await response.json();
 
-		// Directory listing
 		if (Array.isArray(data)) {
 			const files = data.map((item: any) => ({
 				name: item.name,
@@ -155,7 +176,6 @@ async function handleGitHubRequest(
 			return jsonResponse({ type: "directory", files });
 		}
 
-		// File contents
 		if (data.type === "file" && typeof data.content === "string") {
 			const binary = Uint8Array.from(
 				atob(data.content.replace(/\s/g, "")),
@@ -175,7 +195,7 @@ async function handleGitHubRequest(
 		}
 
 		return jsonResponse(
-			{ error: "This repository item is not a supported file or directory." },
+			{ error: "Unsupported repository item." },
 			400,
 		);
 	} catch (error) {
@@ -213,10 +233,7 @@ async function handleChatRequest(
 			stream: true,
 		} satisfies AiTextGenerationInput & { stream: true };
 
-		const stream = await env.AI.run<typeof MODEL_ID>(
-			MODEL_ID,
-			inputs,
-		);
+		const stream = await env.AI.run<typeof MODEL_ID>(MODEL_ID, inputs);
 
 		return new Response(stream, {
 			headers: {
@@ -235,13 +252,7 @@ async function handleChatRequest(
 	}
 }
 
-/**
- * JSON response helper
- */
-function jsonResponse(
-	data: unknown,
-	status = 200,
-): Response {
+function jsonResponse(data: unknown, status = 200): Response {
 	return new Response(JSON.stringify(data), {
 		status,
 		headers: {
