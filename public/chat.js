@@ -1,4 +1,3 @@
-
 /**
  * Walter & Co AI Workspace frontend.
  *
@@ -146,37 +145,51 @@ async function requestEditorChanges(prompt) {
   return result;
 }
 
-// Convert the Git branch name to the Cloudflare Pages preview alias.
-function getEditorPreviewUrl(branch) {
-  const branchAlias = branch
-    .toLowerCase()
-    .replace(/[^a-z0-9-]/g, "-")
-    .replace(/-+/g, "-")
-    .replace(/^-|-$/g, "");
-
-  return `https://${branchAlias}.dthrobbing-bar-905.pages.dev`;
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function showEditorPreview(branch, diagnostics) {
+// Ask the Worker for the real Pages deployment matching this exact commit.
+// Never construct a preview URL from the branch name.
+async function getEditorPreview(branch, commitSha) {
+  const query = new URLSearchParams({ branch, commitSha });
+  const response = await fetch(`/api/editor/preview?${query.toString()}`, {
+    method: "GET",
+    cache: "no-store",
+  });
+
+  const result = await response.json();
+
+  if (!response.ok && result.status !== "PENDING") {
+    throw new Error(
+      result.error || `Preview lookup failed (${response.status}).`
+    );
+  }
+
+  return result;
+}
+
+function setPreviewPanel(title, message, url = null, diagnostics = null) {
   if (!editorPreview) return;
 
-  const previewUrl = getEditorPreviewUrl(branch);
   const heading = document.createElement("strong");
-  heading.textContent = "Website preview";
+  heading.textContent = title;
 
-  const message = document.createElement("p");
-  message.style.margin = "8px 0";
-  message.textContent =
-    "Cloudflare Pages builds this preview from your working branch. The first deployment may take a few minutes. If it is not ready yet, wait briefly and refresh the preview.";
+  const paragraph = document.createElement("p");
+  paragraph.style.margin = "8px 0";
+  paragraph.textContent = message;
 
-  const link = document.createElement("a");
-  link.href = `${previewUrl}/?preview=${Date.now()}`;
-  link.target = "_blank";
-  link.rel = "noopener noreferrer";
-  link.textContent = "Open website preview";
-  link.style.fontWeight = "600";
+  const elements = [heading, paragraph];
 
-  editorPreview.replaceChildren(heading, message, link);
+  if (url) {
+    const link = document.createElement("a");
+    link.href = url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = "Open website preview";
+    link.style.fontWeight = "600";
+    elements.push(link);
+  }
 
   if (diagnostics) {
     const timing = document.createElement("p");
@@ -188,10 +201,72 @@ function showEditorPreview(branch, diagnostics) {
       `AI ${seconds(diagnostics.aiMs || 0)} · ` +
       `GitHub save ${seconds(diagnostics.githubCommitMs || 0)} · ` +
       `Total ${seconds(diagnostics.totalMs || 0)}`;
-    editorPreview.appendChild(timing);
+    elements.push(timing);
   }
 
+  editorPreview.replaceChildren(...elements);
   editorPreview.style.display = "block";
+}
+
+// Poll Cloudflare for the exact commit's preview deployment.
+async function waitForEditorPreview(branch, commitSha, diagnostics) {
+  const maxAttempts = 18;
+  const intervalMs = 5000;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    setPreviewPanel(
+      "Website preview",
+      `Waiting for Cloudflare Pages to build this change... (check ${attempt} of ${maxAttempts})`
+    );
+
+    const result = await getEditorPreview(branch, commitSha);
+
+    if (result.status === "READY" && result.url) {
+      setPreviewPanel(
+        "Website preview ready",
+        "Cloudflare has successfully built this exact commit. Your live website has not been changed.",
+        result.url,
+        diagnostics
+      );
+      return;
+    }
+
+    if (result.status === "FAILED") {
+      const reason = result.skipReason
+        ? `\nReason: ${result.skipReason}`
+        : "";
+      setPreviewPanel(
+        "Preview build failed",
+        (result.message || "Cloudflare could not build the preview.") +
+          `\nBuild stage: ${result.stage || "unknown"}` +
+          `\nBuild status: ${result.stageStatus || "unknown"}` +
+          reason
+      );
+      return;
+    }
+
+    if (
+      result.status === "CONFIGURATION_REQUIRED" ||
+      result.status === "PAGES_API_ERROR" ||
+      result.status === "PREVIEW_LOOKUP_ERROR" ||
+      result.status === "DEPLOYMENT_ERROR"
+    ) {
+      setPreviewPanel(
+        "Preview check needs attention",
+        result.error || result.message || "Cloudflare preview status could not be checked."
+      );
+      return;
+    }
+
+    if (attempt < maxAttempts) {
+      await delay(intervalMs);
+    }
+  }
+
+  setPreviewPanel(
+    "Preview is taking longer than expected",
+    "Cloudflare has not reported a completed deployment yet. Your changes are safely saved on the working branch. You can try again shortly by applying another small change, or check the Pages deployment status."
+  );
 }
 
 // Main editor action: create a branch if needed, then apply changes.
@@ -242,7 +317,19 @@ async function applyEditorChanges() {
       editorSession.branch +
       "\n\nYour live website has NOT been changed.";
 
-    showEditorPreview(editorSession.branch, result.diagnostics);
+    if (result.commitSha) {
+      await waitForEditorPreview(
+        editorSession.branch,
+        result.commitSha,
+        result.diagnostics
+      );
+    } else {
+      setPreviewPanel(
+        "Preview unavailable",
+        "GitHub saved the changes but did not return a commit SHA, so the matching Cloudflare deployment cannot be verified."
+      );
+    }
+
     editorSubmit.textContent = "Apply another change";
 
   } catch (error) {
