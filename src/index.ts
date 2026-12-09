@@ -32,7 +32,27 @@ export default {
 		if (url.pathname === "/" || !url.pathname.startsWith("/api/")) {
 			return env.ASSETS.fetch(request);
 		}
+return Response.json({
+            status: "GITHUB_AUTH_FAILED",
+            githubStatus: response.status,
+            message: response.status === 401
+                ? "GitHub rejected the token."
+                : response.status === 403
+                    ? "GitHub denied access. Check token permissions."
+                    : response.status === 404
+                        ? "Repository not found or token cannot access it."
+                        : "GitHub returned an unexpected response."
+        });
 
+    } catch (error) {
+        console.error("GitHub diagnostic failed:", error);
+
+        return Response.json({
+            status: "CONNECTION_ERROR",
+            message: "The Worker could not connect to GitHub."
+        }, { status: 502 });
+    }
+}
 		// GitHub read-only API
 		if (url.pathname === "/api/github/files") {
 			if (request.method !== "GET") {
