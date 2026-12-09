@@ -359,6 +359,11 @@ async function handleEditorEdit(
 	request: Request,
 	env: Env,
 ): Promise<Response> {
+	const requestStartedAt = performance.now();
+	let githubReadMs = 0;
+	let aiMs = 0;
+	let githubCommitMs = 0;
+
 	try {
 		if (!env.GITHUB_TOKEN) {
 			return jsonResponse(
@@ -419,6 +424,7 @@ async function handleEditorEdit(
 
 		// Read the current website files from this branch.
 		const website = await getBranchWebsiteContext(branch, env);
+		githubReadMs = performance.now() - requestStartedAt;
 
 		// Ask Gemma 4 for complete replacement file contents.
 		const editorSystemPrompt = `
@@ -462,6 +468,7 @@ The content value must contain the entire file, not just the changed section.
 
 		// Gemma 4 uses the chat-completion response format.
 		// Disable thinking and request structured JSON output.
+		const aiStartedAt = performance.now();
 		const aiResult: any = await env.AI.run<typeof MODEL_ID>(
 			MODEL_ID,
 			{
@@ -485,6 +492,7 @@ The content value must contain the entire file, not just the changed section.
 				},
 			},
 		);
+		aiMs = performance.now() - aiStartedAt;
 
 		// Support Gemma 4's choices format and older Workers AI models.
 		const modelText =
@@ -607,6 +615,9 @@ The content value must contain the entire file, not just the changed section.
 				content: change.content,
 			});
 		}
+
+		// Measure the GitHub write/commit phase separately from AI inference.
+		const githubCommitStartedAt = performance.now();
 
 		// Confirm that the branch has not changed while the AI was working.
 		const latestBranchResponse = await fetch(
@@ -780,6 +791,8 @@ The content value must contain the entire file, not just the changed section.
 			);
 		}
 
+		githubCommitMs = performance.now() - githubCommitStartedAt;
+
 		return jsonResponse({
 			status: "EDIT_COMMITTED",
 			branch,
@@ -790,6 +803,16 @@ The content value must contain the entire file, not just the changed section.
 					: "Website changes saved successfully.",
 			changedFiles: changes.map((change) => change.path),
 			message: "Changes have been committed to the working branch. The live website has not been changed.",
+			diagnostics: {
+				githubReadMs: Math.round(githubReadMs),
+				aiMs: Math.round(aiMs),
+				githubCommitMs: Math.round(githubCommitMs),
+				totalMs: Math.round(performance.now() - requestStartedAt),
+				promptChars: userContent.length,
+				responseChars: modelText.length,
+				finishReason: aiResult?.choices?.[0]?.finish_reason ?? null,
+				usage: aiResult?.usage ?? null,
+			},
 		});
 	} catch (error) {
 		console.error("Website editing failed:", error);
