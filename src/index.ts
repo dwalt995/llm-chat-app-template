@@ -3,7 +3,8 @@
  * LLM Chat Application Template
  *
  * Chat application using Cloudflare Workers AI,
- * with read-only access to the Walter & Co website repository.
+ * with read access to the Walter & Co website repository
+ * and the ability to create isolated website editing branches.
  */
 
 import { Env, ChatMessage } from "./types";
@@ -99,13 +100,22 @@ export default {
 			}
 		}
 
-		// GitHub read-only API
+		// GitHub read-only file API
 		if (url.pathname === "/api/github/files") {
 			if (request.method !== "GET") {
 				return new Response("Method not allowed", { status: 405 });
 			}
 
 			return handleGitHubRequest(request, env);
+		}
+
+		// Website editor: create a working branch
+		if (url.pathname === "/api/editor/session") {
+			if (request.method !== "POST") {
+				return new Response("Method not allowed", { status: 405 });
+			}
+
+			return createEditorSession(env);
 		}
 
 		// Chat API
@@ -131,6 +141,91 @@ function githubHeaders(env: Env): HeadersInit {
 		"X-GitHub-Api-Version": "2022-11-28",
 		"User-Agent": "Walter-Co-Website-Agent",
 	};
+}
+
+/**
+ * Create a separate working branch from the live website.
+ * The main branch is never modified.
+ */
+async function createEditorSession(env: Env): Promise<Response> {
+	try {
+		if (!env.GITHUB_TOKEN) {
+			return jsonResponse(
+				{ error: "GitHub access is not configured." },
+				500,
+			);
+		}
+
+		const headers = githubHeaders(env);
+
+		// Retrieve the current live main branch
+		const mainResponse = await fetch(
+			`https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/git/ref/heads/main`,
+			{ headers },
+		);
+
+		if (!mainResponse.ok) {
+			console.error(
+				"Unable to retrieve main branch:",
+				mainResponse.status,
+				await mainResponse.text(),
+			);
+
+			return jsonResponse(
+				{ error: "Could not retrieve the main branch." },
+				502,
+			);
+		}
+
+		const mainData: any = await mainResponse.json();
+		const baseSha = mainData.object.sha;
+
+		// Generate a unique branch for this editing session
+		const branch = `ai-editor/${crypto.randomUUID()}`;
+
+		// Create the new branch from main
+		const branchResponse = await fetch(
+			`https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/git/refs`,
+			{
+				method: "POST",
+				headers: {
+					...headers,
+					"Content-Type": "application/json",
+				},
+				body: JSON.stringify({
+					ref: `refs/heads/${branch}`,
+					sha: baseSha,
+				}),
+			},
+		);
+
+		if (!branchResponse.ok) {
+			console.error(
+				"Branch creation failed:",
+				branchResponse.status,
+				await branchResponse.text(),
+			);
+
+			return jsonResponse(
+				{ error: "GitHub could not create the working branch." },
+				502,
+			);
+		}
+
+		return jsonResponse({
+			status: "SESSION_CREATED",
+			branch,
+			baseSha,
+			message: "Working branch created successfully.",
+		});
+	} catch (error) {
+		console.error("Editor session creation failed:", error);
+
+		return jsonResponse(
+			{ error: "Failed to create an editing session." },
+			500,
+		);
+	}
 }
 
 /**
