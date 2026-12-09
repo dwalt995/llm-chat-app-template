@@ -2,8 +2,9 @@
 /**
  * Walter & Co AI Workspace frontend.
  *
- * Existing AI chat remains connected to /api/chat.
- * Website Editor can now create isolated GitHub working sessions.
+ * AI Chat remains connected to /api/chat.
+ * Website Editor creates an isolated GitHub branch
+ * and applies AI-generated changes to that branch only.
  */
 
 const chatMessages = document.getElementById("chat-messages");
@@ -27,7 +28,7 @@ let chatHistory = [
 ];
 
 let isProcessing = false;
-let isCreatingSession = false;
+let isEditing = false;
 let editorSession = null;
 
 // Create a status area for editor feedback.
@@ -43,22 +44,15 @@ if (editorPrompt && editorSubmit) {
 
   editorSubmit.insertAdjacentElement("afterend", editorStatus);
 
-  // Enable the button only when a request has been entered.
   editorSubmit.disabled = true;
-  editorSubmit.textContent = "Start editing session";
+  editorSubmit.textContent = "Apply AI changes";
 
   editorPrompt.addEventListener("input", () => {
-    if (editorSession) {
-      editorSession = null;
-      editorStatus.textContent =
-        "Your request has changed. Start a new editing session to work on it.";
-    }
-
     editorSubmit.disabled =
-      !editorPrompt.value.trim() || isCreatingSession;
+      !editorPrompt.value.trim() || isEditing;
   });
 
-  editorSubmit.addEventListener("click", createEditorSession);
+  editorSubmit.addEventListener("click", applyEditorChanges);
 }
 
 // Switch between chat and editor.
@@ -82,67 +76,128 @@ chatTab.addEventListener("click", () => showView("chat"));
 editorTab.addEventListener("click", () => showView("editor"));
 
 // Create a new isolated website editing session.
-async function createEditorSession() {
+async function createEditorSession(prompt) {
+  const response = await fetch("/api/editor/session", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ prompt }),
+  });
+
+  const result = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      result.error || `Session creation failed (${response.status}).`
+    );
+  }
+
+  if (result.status !== "SESSION_CREATED" || !result.branch) {
+    throw new Error("GitHub did not return a valid editing session.");
+  }
+
+  editorSession = {
+    branch: result.branch,
+    baseSha: result.baseSha,
+  };
+
+  return result;
+}
+
+// Ask the AI to edit the website files on the working branch.
+async function requestEditorChanges(prompt) {
+  const response = await fetch("/api/editor/edit", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      branch: editorSession.branch,
+      prompt,
+    }),
+  });
+
+  const result = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      result.error || `AI editing failed (${response.status}).`
+    );
+  }
+
+  if (result.status !== "EDIT_COMMITTED") {
+    throw new Error(
+      result.error || "The AI did not confirm that changes were committed."
+    );
+  }
+
+  return result;
+}
+
+// Main editor action: create a branch if needed, then apply changes.
+async function applyEditorChanges() {
   const prompt = editorPrompt.value.trim();
 
-  if (!prompt || isCreatingSession) {
+  if (!prompt || isEditing) {
     return;
   }
 
-  isCreatingSession = true;
+  isEditing = true;
   editorSubmit.disabled = true;
-  editorSubmit.textContent = "Creating session...";
-
-  editorStatus.textContent =
-    "Connecting to GitHub and creating your private working branch...";
+  editorSubmit.textContent = "Working...";
 
   try {
-    const response = await fetch("/api/editor/session", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ prompt }),
-    });
+    // Create a working branch on the first request.
+    if (!editorSession) {
+      editorStatus.textContent =
+        "Step 1 of 2: Creating your private working branch...\n\n" +
+        "Your live website will not be changed.";
 
-    const result = await response.json();
-
-    if (!response.ok) {
-      throw new Error(
-        result.error || `Session creation failed (${response.status}).`
-      );
+      await createEditorSession(prompt);
     }
 
-    if (result.status !== "SESSION_CREATED" || !result.branch) {
-      throw new Error("GitHub did not return a valid editing session.");
-    }
+    // Apply the requested changes to that branch.
+    editorStatus.textContent =
+      "Step 2 of 2: AI is inspecting your website files and preparing changes...\n\n" +
+      "Working branch: " + editorSession.branch +
+      "\n\nThis may take a little while. Please keep this page open.";
 
-    editorSession = {
-      branch: result.branch,
-      baseSha: result.baseSha,
-      prompt,
-    };
+    const result = await requestEditorChanges(prompt);
+
+    const changedFiles = Array.isArray(result.changedFiles)
+      ? result.changedFiles
+      : [];
+
+    const fileList = changedFiles.length
+      ? changedFiles.map((file) => "• " + file).join("\n")
+      : "No file list was returned.";
 
     editorStatus.textContent =
-      "Working session created successfully.\n\n" +
-      "Branch: " + result.branch +
+      "Changes committed successfully to your working branch.\n\n" +
+      "AI summary:\n" +
+      (result.summary || "The AI has completed the requested changes.") +
+      "\n\nFiles changed:\n" +
+      fileList +
+      "\n\nWorking branch:\n" +
+      editorSession.branch +
+      "\n\nYour live website has NOT been changed.";
+
+    editorSubmit.textContent = "Apply another change";
+
+  } catch (error) {
+    console.error("Website editor error:", error);
+
+    editorStatus.textContent =
+      "The editing request could not be completed.\n\n" +
+      error.message +
       "\n\nYour live website has not been changed.";
 
-    editorSubmit.textContent = "Session created";
-  } catch (error) {
-    console.error("Editor session error:", error);
-
-    editorStatus.textContent =
-      "Could not create your editing session.\n\n" +
-      error.message;
-
     editorSubmit.textContent = "Try again";
-  } finally {
-    isCreatingSession = false;
 
-    if (!editorSession) {
-      editorSubmit.disabled = !editorPrompt.value.trim();
-    }
+  } finally {
+    isEditing = false;
+    editorSubmit.disabled = !editorPrompt.value.trim();
   }
 }
 
