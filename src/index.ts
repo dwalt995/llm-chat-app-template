@@ -420,7 +420,7 @@ async function handleEditorEdit(
 		// Read the current website files from this branch.
 		const website = await getBranchWebsiteContext(branch, env);
 
-		// Ask the AI to return complete replacement contents for changed files.
+		// Ask Gemma 4 for complete replacement file contents.
 		const editorSystemPrompt = `
 You are the website editing engine for Walter & Co.
 
@@ -460,6 +460,8 @@ The content value must contain the entire file, not just the changed section.
 			website.context,
 		].join("\n\n");
 
+		// Gemma 4 uses the chat-completion response format.
+		// Disable thinking and request structured JSON output.
 		const aiResult: any = await env.AI.run<typeof MODEL_ID>(
 			MODEL_ID,
 			{
@@ -475,16 +477,28 @@ The content value must contain the entire file, not just the changed section.
 				],
 				max_tokens: 8192,
 				temperature: 0.2,
+				chat_template_kwargs: {
+					enable_thinking: false,
+				},
+				response_format: {
+					type: "json_object",
+				},
 			},
 		);
 
+		// Support Gemma 4's choices format and older Workers AI models.
 		const modelText =
-			typeof aiResult?.response === "string"
-				? aiResult.response
-				: "";
+			typeof aiResult?.choices?.[0]?.message?.content === "string"
+				? aiResult.choices[0].message.content
+				: typeof aiResult?.response === "string"
+					? aiResult.response
+					: "";
 
-		if (!modelText) {
-			console.error("AI returned no editable response:", aiResult);
+		if (!modelText.trim()) {
+			console.error("AI returned no editable response:", {
+				result: aiResult,
+				finishReason: aiResult?.choices?.[0]?.finish_reason,
+			});
 
 			return jsonResponse(
 				{ error: "The AI did not return a usable editing response." },
@@ -497,7 +511,10 @@ The content value must contain the entire file, not just the changed section.
 		const lastBrace = modelText.lastIndexOf("}");
 
 		if (firstBrace === -1 || lastBrace <= firstBrace) {
-			console.error("AI returned invalid JSON:", modelText);
+			console.error("AI returned invalid JSON:", {
+				response: modelText.slice(0, 2000),
+				finishReason: aiResult?.choices?.[0]?.finish_reason,
+			});
 
 			return jsonResponse(
 				{ error: "The AI returned an invalid editing response. Please try a simpler request." },
@@ -512,7 +529,11 @@ The content value must contain the entire file, not just the changed section.
 				modelText.slice(firstBrace, lastBrace + 1),
 			);
 		} catch (error) {
-			console.error("Could not parse AI editing response:", error);
+			console.error("Could not parse AI editing response:", {
+				error,
+				response: modelText.slice(0, 2000),
+				finishReason: aiResult?.choices?.[0]?.finish_reason,
+			});
 
 			return jsonResponse(
 				{ error: "The AI response could not be understood. Please try again." },
