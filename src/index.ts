@@ -1,4 +1,3 @@
-
 /**
  * Walter & Co AI Workspace
  *
@@ -17,7 +16,7 @@ const SYSTEM_PROMPT =
 
 const GITHUB_OWNER = "dwalt995";
 const GITHUB_REPO = "walter-and-co-website";
-const WEBSITE_WORKER = "dthrobbing-bar-905";
+const PAGES_PROJECT = "dthrobbing-bar-905";
 
 const WEBSITE_FILES = [
 	"README.txt",
@@ -134,7 +133,7 @@ export default {
 			return handleEditorEdit(request, env);
 		}
 
-		// Check the real Cloudflare Workers Build preview for a Git commit.
+		// Check the real Cloudflare Pages deployment for a Git commit.
 		if (url.pathname === "/api/editor/preview") {
 			if (request.method !== "GET") {
 				return new Response("Method not allowed", { status: 405 });
@@ -367,17 +366,17 @@ async function getBranchWebsiteContext(
 }
 
 /**
- * Find the Workers Build preview created for the exact GitHub commit.
- * This avoids guessing a branch alias or linking to an earlier commit.
+ * Find the Pages deployment created for the exact GitHub commit.
+ * This avoids guessing a branch alias or linking to a deployment
+ * belonging to an earlier commit.
  */
 async function handleEditorPreview(
 	request: Request,
 	env: PagesEnv,
 ): Promise<Response> {
 	try {
-		const url = new URL(request.url);
-		const branch = url.searchParams.get("branch") || "";
-		const commitSha = url.searchParams.get("commitSha") || "";
+		const branch = new URL(request.url).searchParams.get("branch") || "";
+		const commitSha = new URL(request.url).searchParams.get("commitSha") || "";
 
 		if (!BRANCH_PATTERN.test(branch)) {
 			return jsonResponse({ error: "Invalid editing branch." }, 400);
@@ -388,210 +387,121 @@ async function handleEditorPreview(
 		}
 
 		if (!env.CLOUDFLARE_API_TOKEN || !env.CLOUDFLARE_ACCOUNT_ID) {
-			return jsonResponse({
-				status: "CONFIGURATION_REQUIRED",
-				error: "Cloudflare API credentials are missing.",
-			}, 503);
-		}
-
-		const baseUrl =
-			`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(env.CLOUDFLARE_ACCOUNT_ID)}`;
-
-		const headers = {
-			Authorization: `Bearer ${env.CLOUDFLARE_API_TOKEN}`,
-			Accept: "application/json",
-		};
-
-		// 1. Find the actual Cloudflare Worker tag.
-		const workersResponse = await fetch(
-			`${baseUrl}/workers/scripts?per_page=100`,
-			{ headers },
-		);
-
-		if (!workersResponse.ok) {
-			console.error(
-				"Worker lookup failed:",
-				workersResponse.status,
-				await workersResponse.text(),
+			return jsonResponse(
+				{
+					status: "CONFIGURATION_REQUIRED",
+					error: "Cloudflare Pages access is not configured. Add CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID as Worker secrets/variables.",
+				},
+				503,
 			);
-
-			return jsonResponse({
-				status: "CLOUDFLARE_API_ERROR",
-				error: `Could not retrieve Workers. Cloudflare returned HTTP ${workersResponse.status}. Check API token permissions.`,
-			}, 502);
 		}
 
-		const workersPayload: any = await workersResponse.json();
-
-		const worker = workersPayload.result?.find(
-			(item: any) => item.id === WEBSITE_WORKER,
+		const apiUrl = new URL(
+			`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(env.CLOUDFLARE_ACCOUNT_ID)}/pages/projects/${PAGES_PROJECT}/deployments`,
 		);
+		apiUrl.searchParams.set("env", "preview");
+		apiUrl.searchParams.set("page", "1");
+		apiUrl.searchParams.set("per_page", "100");
 
-		if (!workersPayload.success || !worker?.tag) {
-			return jsonResponse({
-				status: "WORKER_NOT_FOUND",
-				error: `Could not find the ${WEBSITE_WORKER} Worker or its tag.`,
-			}, 502);
-		}
+		const response = await fetch(apiUrl.toString(), {
+			headers: {
+				Authorization: `Bearer ${env.CLOUDFLARE_API_TOKEN}`,
+				Accept: "application/json",
+			},
+		});
 
-		const workerTag = worker.tag;
+		if (!response.ok) {
+			const detail = await response.text();
+			console.error("Cloudflare Pages API failed:", response.status, detail);
 
-		// 2. Find the preview tracking this exact GitHub branch.
-		const previewsResponse = await fetch(
-			`${baseUrl}/builds/workers/${encodeURIComponent(workerTag)}/previews?per_page=100`,
-			{ headers },
-		);
-
-		if (!previewsResponse.ok) {
-			console.error(
-				"Preview lookup failed:",
-				previewsResponse.status,
-				await previewsResponse.text(),
+			return jsonResponse(
+				{
+					status: "PAGES_API_ERROR",
+					error:
+						response.status === 401 || response.status === 403
+							? "Cloudflare rejected the API token. Check that it has Pages Read permission for the correct account."
+							: `Cloudflare Pages returned HTTP ${response.status}.`,
+				},
+				502,
 			);
-
-			return jsonResponse({
-				status: "CLOUDFLARE_API_ERROR",
-				error: `Could not retrieve Worker previews. Cloudflare returned HTTP ${previewsResponse.status}.`,
-			}, 502);
 		}
 
-		const previewsPayload: any = await previewsResponse.json();
+		const payload: any = await response.json();
 
-		if (!previewsPayload.success || !Array.isArray(previewsPayload.result)) {
-			return jsonResponse({
-				status: "PREVIEW_LOOKUP_ERROR",
-				error: "Cloudflare returned an invalid preview list.",
-			}, 502);
+		if (!payload.success || !Array.isArray(payload.result)) {
+			console.error("Unexpected Cloudflare Pages API response:", payload.errors);
+			return jsonResponse(
+				{ status: "PAGES_API_ERROR", error: "Cloudflare did not return a valid deployments list." },
+				502,
+			);
 		}
 
-		const preview = previewsPayload.result.find(
-			(item: any) => item.branch === branch,
+		const deployment = payload.result.find((item: any) =>
+			item?.environment === "preview" &&
+			item?.deployment_trigger?.metadata?.branch === branch &&
+			String(item?.deployment_trigger?.metadata?.commit_hash || "").toLowerCase() === commitSha.toLowerCase()
 		);
 
-		if (!preview?.preview_id) {
+		if (!deployment) {
 			return jsonResponse({
 				status: "PENDING",
 				branch,
 				commitSha,
-				message: "Cloudflare has not created a preview for this branch yet.",
+				message: "Cloudflare has not reported a preview deployment for this commit yet.",
 			});
 		}
 
-		// 3. Find the build for the exact commit.
-		const buildsResponse = await fetch(
-			`${baseUrl}/builds/workers/${encodeURIComponent(workerTag)}/previews/${encodeURIComponent(preview.preview_id)}/builds?per_page=100`,
-			{ headers },
-		);
+		const stageStatus = deployment.latest_stage?.status || "idle";
+		const stageName = deployment.latest_stage?.name || "queued";
 
-		if (!buildsResponse.ok) {
-			console.error(
-				"Build lookup failed:",
-				buildsResponse.status,
-				await buildsResponse.text(),
-			);
+		if (stageStatus === "success") {
+			const deploymentUrl =
+				typeof deployment.url === "string" && deployment.url
+					? (deployment.url.startsWith("http") ? deployment.url : `https://${deployment.url}`)
+					: null;
+
+			if (!deploymentUrl) {
+				return jsonResponse({
+					status: "DEPLOYMENT_ERROR",
+					branch,
+					commitSha,
+					message: "Cloudflare reports a successful build but did not provide a deployment URL.",
+				});
+			}
 
 			return jsonResponse({
-				status: "CLOUDFLARE_API_ERROR",
-				error: `Could not retrieve preview builds. Cloudflare returned HTTP ${buildsResponse.status}.`,
-			}, 502);
-		}
-
-		const buildsPayload: any = await buildsResponse.json();
-
-		if (!buildsPayload.success || !Array.isArray(buildsPayload.result)) {
-			return jsonResponse({
-				status: "BUILD_LOOKUP_ERROR",
-				error: "Cloudflare returned an invalid build list.",
-			}, 502);
-		}
-
-		const matchingBuilds = buildsPayload.result
-			.filter((item: any) =>
-				item.build_trigger_metadata?.branch === branch &&
-				String(item.build_trigger_metadata?.commit_hash || "").toLowerCase() === commitSha.toLowerCase()
-			)
-			.sort((a: any, b: any) =>
-				new Date(b.created_on || 0).getTime() -
-				new Date(a.created_on || 0).getTime()
-			);
-
-		const build = matchingBuilds[0];
-
-		if (!build?.build_uuid) {
-			return jsonResponse({
-				status: "PENDING",
+				status: "READY",
 				branch,
 				commitSha,
-				message: "Cloudflare has not started a build for this commit yet.",
+				url: deploymentUrl,
+				aliases: Array.isArray(deployment.aliases) ? deployment.aliases : [],
+				deploymentId: deployment.id,
+				stage: stageName,
+				message: "The preview deployment is ready.",
 			});
 		}
 
 		if (
-			["fail", "skipped", "cancelled", "terminated"].includes(
-				build.build_outcome,
-			)
+			stageStatus === "failure" ||
+			stageStatus === "canceled" ||
+			stageStatus === "skipped" ||
+			deployment.is_skipped === true
 		) {
 			return jsonResponse({
 				status: "FAILED",
 				branch,
 				commitSha,
-				buildOutcome: build.build_outcome,
-				message: "Cloudflare's preview build did not complete successfully.",
-			});
-		}
-
-		// 4. Retrieve the individual build to obtain its preview URL.
-		const buildResponse = await fetch(
-			`${baseUrl}/builds/builds/${encodeURIComponent(build.build_uuid)}`,
-			{ headers },
-		);
-
-		if (!buildResponse.ok) {
-			console.error(
-				"Build details lookup failed:",
-				buildResponse.status,
-				await buildResponse.text(),
-			);
-
-			return jsonResponse({
-				status: "CLOUDFLARE_API_ERROR",
-				error: `Could not retrieve build details. Cloudflare returned HTTP ${buildResponse.status}.`,
-			}, 502);
-		}
-
-		const buildPayload: any = await buildResponse.json();
-		const completedBuild = buildPayload.result;
-
-		if (!buildPayload.success || !completedBuild) {
-			return jsonResponse({
-				status: "BUILD_LOOKUP_ERROR",
-				error: "Cloudflare did not return the requested build details.",
-			}, 502);
-		}
-
-		// Verify that Cloudflare returned the exact requested commit.
-		if (
-			completedBuild.build_trigger_metadata?.branch !== branch ||
-			String(completedBuild.build_trigger_metadata?.commit_hash || "").toLowerCase() !== commitSha.toLowerCase()
-		) {
-			return jsonResponse({
-				status: "BUILD_MISMATCH",
-				error: "The returned build does not match the requested commit.",
-			}, 502);
-		}
-
-		if (
-			completedBuild.build_outcome === "success" &&
-			typeof completedBuild.preview_url === "string" &&
-			completedBuild.preview_url.startsWith("https://")
-		) {
-			return jsonResponse({
-				status: "READY",
-				branch,
-				commitSha,
-				url: completedBuild.preview_url,
-				buildUuid: completedBuild.build_uuid,
-				message: "The website preview is ready.",
+				stage: stageName,
+				stageStatus,
+				skipReason: deployment.skip_reason || null,
+				message:
+					deployment.skip_reason === "preview_deployments_disabled"
+						? "Cloudflare is configured not to create preview deployments."
+						: deployment.skip_reason === "branch_config"
+							? "This branch is excluded by the Cloudflare Pages preview branch settings."
+							: deployment.skip_reason === "path_config"
+								? "Cloudflare skipped this deployment because the changed files do not match its build path rules."
+								: "Cloudflare's preview deployment did not complete successfully.",
 			});
 		}
 
@@ -599,17 +509,16 @@ async function handleEditorPreview(
 			status: "BUILDING",
 			branch,
 			commitSha,
-			buildStatus: completedBuild.status || "unknown",
-			buildOutcome: completedBuild.build_outcome || null,
-			message: "Cloudflare is still preparing the website preview.",
+			stage: stageName,
+			stageStatus,
+			message: "Cloudflare is building the website preview.",
 		});
 	} catch (error) {
-		console.error("Worker preview lookup failed:", error);
-
-		return jsonResponse({
-			status: "PREVIEW_LOOKUP_ERROR",
-			error: "An unexpected error occurred while checking the website preview.",
-		}, 500);
+		console.error("Cloudflare Pages preview lookup failed:", error);
+		return jsonResponse(
+			{ status: "PREVIEW_LOOKUP_ERROR", error: "Could not check the Cloudflare Pages deployment." },
+			500,
+		);
 	}
 }
 
