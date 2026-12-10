@@ -1,15 +1,9 @@
-
 /**
  * Walter & Co AI Workspace frontend.
  *
  * AI Chat remains connected to /api/chat.
  * Website Editor creates an isolated GitHub branch
  * and applies AI-generated changes to that branch only.
- *
- * Diagnostic version:
- * - Captures non-JSON server responses.
- * - Displays actual HTTP errors.
- * - Does not attempt preview polling yet.
  */
 
 const chatMessages = document.getElementById("chat-messages");
@@ -36,36 +30,10 @@ let isProcessing = false;
 let isEditing = false;
 let editorSession = null;
 
+// Create a status area for editor feedback.
 let editorStatus = null;
 let editorPreview = null;
 
-// Safely read a server response, whether JSON or plain text.
-async function readServerResponse(response) {
-  const rawText = await response.text();
-
-  if (!rawText.trim()) {
-    throw new Error(
-      `Server returned an empty response (HTTP ${response.status}).`
-    );
-  }
-
-  try {
-    return JSON.parse(rawText);
-  } catch (error) {
-    console.error("Server returned non-JSON content:", {
-      status: response.status,
-      statusText: response.statusText,
-      body: rawText,
-    });
-
-    throw new Error(
-      `Server returned an unexpected response (HTTP ${response.status}).\n\n` +
-      `Response received:\n${rawText.slice(0, 2000)}`
-    );
-  }
-}
-
-// Create a status area for editor feedback.
 if (editorPrompt && editorSubmit) {
   editorStatus = document.createElement("div");
   editorStatus.id = "editor-status";
@@ -76,6 +44,7 @@ if (editorPrompt && editorSubmit) {
 
   editorSubmit.insertAdjacentElement("afterend", editorStatus);
 
+  // Preview panel is created here so the existing HTML does not need changing.
   editorPreview = document.createElement("div");
   editorPreview.id = "editor-preview";
   editorPreview.style.marginTop = "16px";
@@ -83,7 +52,6 @@ if (editorPrompt && editorSubmit) {
   editorPreview.style.border = "1px solid #d1d5db";
   editorPreview.style.borderRadius = "8px";
   editorPreview.style.display = "none";
-
   editorStatus.insertAdjacentElement("afterend", editorPreview);
 
   editorSubmit.disabled = true;
@@ -127,19 +95,16 @@ async function createEditorSession(prompt) {
     body: JSON.stringify({ prompt }),
   });
 
-  const result = await readServerResponse(response);
+  const result = await response.json();
 
   if (!response.ok) {
     throw new Error(
-      result.error || result.message ||
-      `Session creation failed (HTTP ${response.status}).`
+      result.error || `Session creation failed (${response.status}).`
     );
   }
 
   if (result.status !== "SESSION_CREATED" || !result.branch) {
-    throw new Error(
-      result.error || "GitHub did not return a valid editing session."
-    );
+    throw new Error("GitHub did not return a valid editing session.");
   }
 
   editorSession = {
@@ -163,53 +128,148 @@ async function requestEditorChanges(prompt) {
     }),
   });
 
-  const result = await readServerResponse(response);
+  const result = await response.json();
 
   if (!response.ok) {
     throw new Error(
-      result.error || result.message ||
-      `AI editing failed (HTTP ${response.status}).`
+      result.error || `AI editing failed (${response.status}).`
     );
   }
 
   if (result.status !== "EDIT_COMMITTED") {
     throw new Error(
-      result.error || result.message ||
-      "The AI did not confirm that changes were committed."
+      result.error || "The AI did not confirm that changes were committed."
     );
   }
 
   return result;
 }
 
-// Display a successful editing result.
-function showEditorResult(result) {
-  const changedFiles = Array.isArray(result.changedFiles)
-    ? result.changedFiles
-    : [];
-
-  const fileList = changedFiles.length
-    ? changedFiles.map((file) => "• " + file).join("\n")
-    : "No file list was returned.";
-
-  editorStatus.textContent =
-    "Changes committed successfully to your working branch.\n\n" +
-    "AI summary:\n" +
-    (result.summary || "The AI has completed the requested changes.") +
-    "\n\nFiles changed:\n" +
-    fileList +
-    "\n\nWorking branch:\n" +
-    editorSession.branch +
-    "\n\nCommit:\n" +
-    (result.commitSha || "No commit SHA returned.") +
-    "\n\nYour live website has NOT been changed.";
-
-  editorPreview.style.display = "block";
-  editorPreview.textContent =
-    "Preview functionality will be connected after we have verified that AI editing and GitHub commits work correctly.";
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-// Main editor action.
+// Ask the Worker for the real Pages deployment matching this exact commit.
+// Never construct a preview URL from the branch name.
+async function getEditorPreview(branch, commitSha) {
+  const query = new URLSearchParams({ branch, commitSha });
+  const response = await fetch(`/api/editor/preview?${query.toString()}`, {
+    method: "GET",
+    cache: "no-store",
+  });
+
+  const result = await response.json();
+
+  if (!response.ok && result.status !== "PENDING") {
+    throw new Error(
+      result.error || `Preview lookup failed (${response.status}).`
+    );
+  }
+
+  return result;
+}
+
+function setPreviewPanel(title, message, url = null, diagnostics = null) {
+  if (!editorPreview) return;
+
+  const heading = document.createElement("strong");
+  heading.textContent = title;
+
+  const paragraph = document.createElement("p");
+  paragraph.style.margin = "8px 0";
+  paragraph.textContent = message;
+
+  const elements = [heading, paragraph];
+
+  if (url) {
+    const link = document.createElement("a");
+    link.href = url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = "Open website preview";
+    link.style.fontWeight = "600";
+    elements.push(link);
+  }
+
+  if (diagnostics) {
+    const timing = document.createElement("p");
+    timing.style.margin = "10px 0 0";
+    timing.style.fontSize = "0.9em";
+    const seconds = (value) => `${(value / 1000).toFixed(1)}s`;
+    timing.textContent =
+      `Performance: GitHub read ${seconds(diagnostics.githubReadMs || 0)} · ` +
+      `AI ${seconds(diagnostics.aiMs || 0)} · ` +
+      `GitHub save ${seconds(diagnostics.githubCommitMs || 0)} · ` +
+      `Total ${seconds(diagnostics.totalMs || 0)}`;
+    elements.push(timing);
+  }
+
+  editorPreview.replaceChildren(...elements);
+  editorPreview.style.display = "block";
+}
+
+// Poll Cloudflare for the exact commit's preview deployment.
+async function waitForEditorPreview(branch, commitSha, diagnostics) {
+  const maxAttempts = 18;
+  const intervalMs = 5000;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    setPreviewPanel(
+      "Website preview",
+      `Waiting for Cloudflare Pages to build this change... (check ${attempt} of ${maxAttempts})`
+    );
+
+    const result = await getEditorPreview(branch, commitSha);
+
+    if (result.status === "READY" && result.url) {
+      setPreviewPanel(
+        "Website preview ready",
+        "Cloudflare has successfully built this exact commit. Your live website has not been changed.",
+        result.url,
+        diagnostics
+      );
+      return;
+    }
+
+    if (result.status === "FAILED") {
+      const reason = result.skipReason
+        ? `\nReason: ${result.skipReason}`
+        : "";
+      setPreviewPanel(
+        "Preview build failed",
+        (result.message || "Cloudflare could not build the preview.") +
+          `\nBuild stage: ${result.stage || "unknown"}` +
+          `\nBuild status: ${result.stageStatus || "unknown"}` +
+          reason
+      );
+      return;
+    }
+
+    if (
+      result.status === "CONFIGURATION_REQUIRED" ||
+      result.status === "PAGES_API_ERROR" ||
+      result.status === "PREVIEW_LOOKUP_ERROR" ||
+      result.status === "DEPLOYMENT_ERROR"
+    ) {
+      setPreviewPanel(
+        "Preview check needs attention",
+        result.error || result.message || "Cloudflare preview status could not be checked."
+      );
+      return;
+    }
+
+    if (attempt < maxAttempts) {
+      await delay(intervalMs);
+    }
+  }
+
+  setPreviewPanel(
+    "Preview is taking longer than expected",
+    "Cloudflare has not reported a completed deployment yet. Your changes are safely saved on the working branch. You can try again shortly by applying another small change, or check the Pages deployment status."
+  );
+}
+
+// Main editor action: create a branch if needed, then apply changes.
 async function applyEditorChanges() {
   const prompt = editorPrompt.value.trim();
 
@@ -221,32 +281,54 @@ async function applyEditorChanges() {
   editorSubmit.disabled = true;
   editorSubmit.textContent = "Working...";
 
-  editorPreview.style.display = "none";
-
   try {
     // Create a working branch on the first request.
     if (!editorSession) {
       editorStatus.textContent =
-        "Step 1 of 2: Creating your working branch...\n\n" +
+        "Step 1 of 2: Creating your private working branch...\n\n" +
         "Your live website will not be changed.";
 
       await createEditorSession(prompt);
-
-      editorStatus.textContent =
-        "Working branch created successfully:\n" +
-        editorSession.branch +
-        "\n\nNow asking AI to inspect and edit your website files...";
     }
 
     // Apply the requested changes to that branch.
     editorStatus.textContent =
-      "AI is inspecting your website files and preparing changes...\n\n" +
+      "Step 2 of 2: AI is inspecting your website files and preparing changes...\n\n" +
       "Working branch: " + editorSession.branch +
-      "\n\nPlease keep this page open.";
+      "\n\nThis may take a little while. Please keep this page open.";
 
     const result = await requestEditorChanges(prompt);
 
-    showEditorResult(result);
+    const changedFiles = Array.isArray(result.changedFiles)
+      ? result.changedFiles
+      : [];
+
+    const fileList = changedFiles.length
+      ? changedFiles.map((file) => "• " + file).join("\n")
+      : "No file list was returned.";
+
+    editorStatus.textContent =
+      "Changes committed successfully to your working branch.\n\n" +
+      "AI summary:\n" +
+      (result.summary || "The AI has completed the requested changes.") +
+      "\n\nFiles changed:\n" +
+      fileList +
+      "\n\nWorking branch:\n" +
+      editorSession.branch +
+      "\n\nYour live website has NOT been changed.";
+
+    if (result.commitSha) {
+      await waitForEditorPreview(
+        editorSession.branch,
+        result.commitSha,
+        result.diagnostics
+      );
+    } else {
+      setPreviewPanel(
+        "Preview unavailable",
+        "GitHub saved the changes but did not return a commit SHA, so the matching Cloudflare deployment cannot be verified."
+      );
+    }
 
     editorSubmit.textContent = "Apply another change";
 
@@ -398,7 +480,6 @@ async function sendMessage() {
     } else {
       assistantMessageEl.remove();
     }
-
   } catch (error) {
     console.error("Chat error:", error);
 
@@ -408,7 +489,6 @@ async function sendMessage() {
       "assistant",
       "Sorry, there was an error processing your request. Please try again."
     );
-
   } finally {
     typingIndicator.classList.remove("visible");
 
